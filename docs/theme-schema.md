@@ -1,6 +1,6 @@
 # Validating theme snapshots
 
-`lattice-config` supplies a generic typed value tree and recursive schema
+`plainroot-config` supplies a generic typed value tree and recursive schema
 validation. These can validate a theme snapshot after a data-only theme parser
 has decoded it. The API intentionally does not choose the serialization
 format, translate values into widget structures, or persist user settings.
@@ -16,7 +16,7 @@ Theme schemas should be versioned and describe semantic values, including:
 - named component variants and optional overrides.
 
 Keep palette selection (theme ID, light/dark choice, accent, and contrast
-preference) in the settings service. `lattice-ui` maps a validated theme
+preference) in the settings service. `plainroot-ui` maps a validated theme
 snapshot into its semantic theme model. If parsing or validation fails, the
 consumer should retain its active snapshot or use its documented built-in
 fallback.

@@ -186,32 +186,32 @@ void open_safe_environment(lua_State *lua, Runtime *runtime) {
   lua_pop(lua, 1);
 }
 
-bool convert_value(lua_State *lua, int index, std::unique_ptr<lattice_config_value> *out,
+bool convert_value(lua_State *lua, int index, std::unique_ptr<plainroot_config_value> *out,
                    size_t *nodes, unsigned depth, std::string *error) {
   if (depth > 64 || ++*nodes > kMaxNodes) {
     *error = "configuration value limit exceeded";
     return false;
   }
   index = lua_absindex(lua, index);
-  auto value = std::make_unique<lattice_config_value>();
+  auto value = std::make_unique<plainroot_config_value>();
   switch (lua_type(lua, index)) {
     case LUA_TBOOLEAN:
-      value->type = LATTICE_CONFIG_VALUE_BOOLEAN;
+      value->type = PLAINROOT_CONFIG_VALUE_BOOLEAN;
       value->boolean = lua_toboolean(lua, index) != 0;
       break;
     case LUA_TNUMBER:
       if (lua_isinteger(lua, index)) {
-        value->type = LATTICE_CONFIG_VALUE_INTEGER;
+        value->type = PLAINROOT_CONFIG_VALUE_INTEGER;
         value->integer = static_cast<int64_t>(lua_tointeger(lua, index));
       } else {
         const double number = lua_tonumber(lua, index);
         if (!std::isfinite(number)) { *error = "configuration numbers must be finite"; return false; }
-        value->type = LATTICE_CONFIG_VALUE_NUMBER;
+        value->type = PLAINROOT_CONFIG_VALUE_NUMBER;
         value->number = number;
       }
       break;
     case LUA_TSTRING: {
-      value->type = LATTICE_CONFIG_VALUE_STRING;
+      value->type = PLAINROOT_CONFIG_VALUE_STRING;
       size_t length = 0;
       const char *text = lua_tolstring(lua, index, &length);
       value->string.assign(text, length);
@@ -235,28 +235,28 @@ bool convert_value(lua_State *lua, int index, std::unique_ptr<lattice_config_val
         lua_pop(lua, 1);
       }
       if (has_integer && has_string) { *error = "tables cannot mix array and object keys"; return false; }
-      if (!has_integer && !has_string) value->type = LATTICE_CONFIG_VALUE_EMPTY_TABLE;
+      if (!has_integer && !has_string) value->type = PLAINROOT_CONFIG_VALUE_EMPTY_TABLE;
       else if (has_integer) {
         if (max_index != count) { *error = "arrays must be dense and contain no holes"; return false; }
-        value->type = LATTICE_CONFIG_VALUE_ARRAY;
+        value->type = PLAINROOT_CONFIG_VALUE_ARRAY;
         value->array.reserve(count);
         for (size_t n = 1; n <= count; ++n) {
           lua_rawgeti(lua, index, static_cast<lua_Integer>(n));
-          std::unique_ptr<lattice_config_value> child;
+          std::unique_ptr<plainroot_config_value> child;
           const bool ok = convert_value(lua, -1, &child, nodes, depth + 1, error);
           lua_pop(lua, 1);
           if (!ok) return false;
           value->array.push_back(std::move(child));
         }
       } else {
-        value->type = LATTICE_CONFIG_VALUE_OBJECT;
+        value->type = PLAINROOT_CONFIG_VALUE_OBJECT;
         value->object.reserve(count);
         lua_pushnil(lua);
         while (lua_next(lua, index) != 0) {
           size_t key_length = 0;
           const char *key = lua_tolstring(lua, -2, &key_length);
           std::string name(key, key_length);
-          std::unique_ptr<lattice_config_value> child;
+          std::unique_ptr<plainroot_config_value> child;
           const bool ok = convert_value(lua, -1, &child, nodes, depth + 1, error);
           lua_pop(lua, 1);
           if (!ok) { lua_pop(lua, 1); return false; }
@@ -284,16 +284,16 @@ void set_error(char *buffer, size_t size, const std::string &message) {
 
 }  // namespace
 
-extern "C" lattice_config_result_v1 lattice_config_document_load_lua_v1(
-    const char *path, const lattice_config_load_options_v1 *options,
-    lattice_config_document **document, char *error_buffer, size_t error_buffer_size) {
+extern "C" plainroot_config_result_v1 plainroot_config_document_load_lua_v1(
+    const char *path, const plainroot_config_load_options_v1 *options,
+    plainroot_config_document **document, char *error_buffer, size_t error_buffer_size) {
   if (document != nullptr) *document = nullptr;
-  if (path == nullptr || document == nullptr) return LATTICE_CONFIG_RESULT_INVALID_ARGUMENT;
+  if (path == nullptr || document == nullptr) return PLAINROOT_CONFIG_RESULT_INVALID_ARGUMENT;
   try {
   Runtime runtime;
   if (options != nullptr) {
-    if (options->struct_size < sizeof(lattice_config_load_options_v1))
-      return LATTICE_CONFIG_RESULT_INVALID_ARGUMENT;
+    if (options->struct_size < sizeof(plainroot_config_load_options_v1))
+      return PLAINROOT_CONFIG_RESULT_INVALID_ARGUMENT;
     if (options->max_memory_bytes) runtime.memory_limit = options->max_memory_bytes;
     if (options->max_instructions) runtime.instruction_limit = options->max_instructions;
     if (options->max_source_bytes) runtime.source_limit = options->max_source_bytes;
@@ -301,38 +301,38 @@ extern "C" lattice_config_result_v1 lattice_config_document_load_lua_v1(
   }
   std::error_code ec;
   const auto source_path = std::filesystem::weakly_canonical(path, ec);
-  if (ec) { set_error(error_buffer, error_buffer_size, "unable to resolve configuration path"); return LATTICE_CONFIG_RESULT_IO_ERROR; }
+  if (ec) { set_error(error_buffer, error_buffer_size, "unable to resolve configuration path"); return PLAINROOT_CONFIG_RESULT_IO_ERROR; }
   runtime.roots.push_back(source_path.parent_path());
   if (options != nullptr) {
     for (size_t i = 0; i < options->include_root_count; ++i) {
       if (options->include_roots == nullptr || options->include_roots[i] == nullptr)
-        return LATTICE_CONFIG_RESULT_INVALID_ARGUMENT;
+        return PLAINROOT_CONFIG_RESULT_INVALID_ARGUMENT;
       auto root = std::filesystem::weakly_canonical(options->include_roots[i], ec);
-      if (ec) { set_error(error_buffer, error_buffer_size, "unable to resolve include root"); return LATTICE_CONFIG_RESULT_IO_ERROR; }
+      if (ec) { set_error(error_buffer, error_buffer_size, "unable to resolve include root"); return PLAINROOT_CONFIG_RESULT_IO_ERROR; }
       runtime.roots.push_back(std::move(root));
     }
   }
   std::ifstream file(source_path, std::ios::binary | std::ios::ate);
-  if (!file) { set_error(error_buffer, error_buffer_size, "unable to open configuration file"); return LATTICE_CONFIG_RESULT_IO_ERROR; }
+  if (!file) { set_error(error_buffer, error_buffer_size, "unable to open configuration file"); return PLAINROOT_CONFIG_RESULT_IO_ERROR; }
   const auto size = file.tellg();
   if (size < 0 || static_cast<uint64_t>(size) > runtime.source_limit) {
     set_error(error_buffer, error_buffer_size, "configuration source size limit exceeded");
-    return LATTICE_CONFIG_RESULT_LIMIT_EXCEEDED;
+    return PLAINROOT_CONFIG_RESULT_LIMIT_EXCEEDED;
   }
   if (static_cast<size_t>(size) > runtime.memory_limit) {
     set_error(error_buffer, error_buffer_size, "aggregate configuration source limit exceeded");
-    return LATTICE_CONFIG_RESULT_LIMIT_EXCEEDED;
+    return PLAINROOT_CONFIG_RESULT_LIMIT_EXCEEDED;
   }
   runtime.aggregate_source_bytes = static_cast<size_t>(size);
   std::string source(static_cast<size_t>(size), '\0');
   file.seekg(0);
   if (!source.empty() && !file.read(source.data(), static_cast<std::streamsize>(source.size()))) {
     set_error(error_buffer, error_buffer_size, "unable to read configuration file");
-    return LATTICE_CONFIG_RESULT_IO_ERROR;
+    return PLAINROOT_CONFIG_RESULT_IO_ERROR;
   }
   runtime.active.push_back(source_path);
   lua_State *lua = lua_newstate(limited_alloc, &runtime);
-  if (lua == nullptr) { set_error(error_buffer, error_buffer_size, "unable to allocate Lua state"); return LATTICE_CONFIG_RESULT_LIMIT_EXCEEDED; }
+  if (lua == nullptr) { set_error(error_buffer, error_buffer_size, "unable to allocate Lua state"); return PLAINROOT_CONFIG_RESULT_LIMIT_EXCEEDED; }
   *static_cast<Runtime **>(lua_getextraspace(lua)) = &runtime;
   open_safe_environment(lua, &runtime);
   int status = luaL_loadbufferx(lua, source.data(), source.size(), source_path.c_str(), "t");
@@ -347,34 +347,34 @@ extern "C" lattice_config_result_v1 lattice_config_document_load_lua_v1(
     set_error(error_buffer, error_buffer_size,
         runtime.error.empty() ? (message == nullptr ? "Lua configuration failed" : message) : runtime.error);
     lua_close(lua);
-    return status == LUA_ERRMEM ? LATTICE_CONFIG_RESULT_LIMIT_EXCEEDED : LATTICE_CONFIG_RESULT_PARSE_ERROR;
+    return status == LUA_ERRMEM ? PLAINROOT_CONFIG_RESULT_LIMIT_EXCEEDED : PLAINROOT_CONFIG_RESULT_PARSE_ERROR;
   }
   if (!lua_istable(lua, -1)) {
     set_error(error_buffer, error_buffer_size, "configuration must return a table");
     lua_close(lua);
-    return LATTICE_CONFIG_RESULT_INVALID_VALUE;
+    return PLAINROOT_CONFIG_RESULT_INVALID_VALUE;
   }
-  auto result = std::make_unique<lattice_config_document>();
+  auto result = std::make_unique<plainroot_config_document>();
   result->source_path = source_path;
   size_t nodes = 0;
   std::string conversion_error;
   if (!convert_value(lua, -1, &result->root, &nodes, 0, &conversion_error)) {
     set_error(error_buffer, error_buffer_size, conversion_error);
     lua_close(lua);
-    return LATTICE_CONFIG_RESULT_INVALID_VALUE;
+    return PLAINROOT_CONFIG_RESULT_INVALID_VALUE;
   }
   lua_close(lua);
   *document = result.release();
   if (error_buffer != nullptr && error_buffer_size) error_buffer[0] = '\0';
-  return LATTICE_CONFIG_RESULT_OK;
+  return PLAINROOT_CONFIG_RESULT_OK;
   } catch (const std::bad_alloc &) {
     set_error(error_buffer, error_buffer_size, "out of memory loading configuration");
-    return LATTICE_CONFIG_RESULT_OUT_OF_MEMORY;
+    return PLAINROOT_CONFIG_RESULT_OUT_OF_MEMORY;
   } catch (const std::exception &exception) {
     set_error(error_buffer, error_buffer_size, exception.what());
-    return LATTICE_CONFIG_RESULT_INTERNAL_ERROR;
+    return PLAINROOT_CONFIG_RESULT_INTERNAL_ERROR;
   } catch (...) {
     set_error(error_buffer, error_buffer_size, "unexpected configuration loader failure");
-    return LATTICE_CONFIG_RESULT_INTERNAL_ERROR;
+    return PLAINROOT_CONFIG_RESULT_INTERNAL_ERROR;
   }
 }

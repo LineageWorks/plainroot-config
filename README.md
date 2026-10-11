@@ -1,6 +1,6 @@
-# lattice-config
+# plainroot-config
 
-`lattice-config` loads Lua 5.4 application configuration into an owned,
+`plainroot-config` loads Lua 5.4 application configuration into an owned,
 typed value tree and validates it against caller-owned schemas. It provides a
 versioned C ABI and a small C++ RAII wrapper. The library does not own an
 application's schema or persistent settings.
@@ -23,7 +23,7 @@ and widget variants. A theme remains versioned data and does not execute Lua.
 The theme serialization format is a separate decision; a future data-only
 decoder can build the same values and pass them through the shared schemas.
 The settings daemon remains the owner of the selected theme ID and persistent
-appearance preferences, while `lattice-ui` owns the semantic theme model.
+appearance preferences, while `plainroot-ui` owns the semantic theme model.
 
 ## Build
 
@@ -35,7 +35,7 @@ meson compile -C builddir
 meson install -C builddir
 ```
 
-Consumers use `dependency('lattice-config', version: '>= 0.1.0')` in Meson.
+Consumers use `dependency('plainroot-config', version: '>= 0.1.0')` in Meson.
 
 ## License
 
