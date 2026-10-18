@@ -1,5 +1,5 @@
 project(
-  'plainroot-config', ['c', 'cpp'], version: '0.1.0',
+  'plainroot-config', ['c', 'cpp'], version: '0.2.0',
   license: 'LGPL-3.0-or-later',
   license_files: ['LICENSE', 'COPYING'],
   meson_version: '>= 1.3.0',
@@ -7,21 +7,41 @@ project(
 )
 
 lua_dep = dependency('lua', version: ['>= 5.4', '< 5.5'], required: true)
+core_dep = dependency('plainroot-core', version: '>= 0.5.0', required: true)
 
 inc = include_directories('include', 'src')
 lib = shared_library(
   'plainroot-config',
-  ['src/lua_loader.cpp', 'src/value_api.cpp', 'src/cpp_wrapper.cpp', 'src/schema.cpp'],
+  ['src/lua_loader.cpp', 'src/value_api.cpp', 'src/cpp_wrapper.cpp', 'src/schema.cpp',
+   'src/reload.cpp', 'src/reload_wrapper.cpp'],
   include_directories: inc,
-  dependencies: lua_dep,
+  dependencies: [lua_dep, core_dep],
   cpp_args: ['-DPLAINROOT_CONFIG_BUILD'],
   install: true,
-  version: '0.1.0',
+  version: meson.project_version(),
   soversion: '1',
 )
 
 install_headers('include/plainroot/config/config.h', subdir: 'plainroot/config')
 install_headers('include/plainroot/config/config.hpp', subdir: 'plainroot/config')
+
+reload_test = executable(
+  'plainroot-config-reload-test',
+  'tests/reload_test.cpp',
+  link_with: lib,
+  include_directories: include_directories('include'),
+  install: false,
+)
+test('transactional configuration reload', reload_test)
+
+reload_c_api_test = executable(
+  'plainroot-config-reload-c-api-test',
+  'tests/reload_c_api_test.c',
+  link_with: lib,
+  include_directories: include_directories('include'),
+  install: false,
+)
+test('C reload API', reload_c_api_test)
 
 pkg = import('pkgconfig')
 pkg.generate(
@@ -29,5 +49,5 @@ pkg.generate(
   name: 'plainroot-config',
   description: 'Typed Lua configuration loading and schema validation for PlainrootDE',
   subdirs: '.',
-  requires: ['lua >= 5.4', 'lua < 5.5'],
+  requires: ['lua >= 5.4', 'lua < 5.5', 'plainroot-core >= 0.5.0'],
 )

@@ -1,9 +1,57 @@
 # plainroot-config
 
 `plainroot-config` loads Lua 5.4 application configuration into an owned,
-typed value tree and validates it against caller-owned schemas. It provides a
-versioned C ABI and a small C++ RAII wrapper. The library does not own an
-application's schema or persistent settings.
+typed value tree and validates it against caller-owned schemas. Its versioned C
+ABI and small C++ RAII wrapper provide one-shot loading and transactional
+reload. The library does not own an application's schema or persistent
+settings.
+
+## File watching and reload
+
+`ReloadableDocument` (and the matching C API) watches one configuration file
+through `plainroot-core`'s file watcher. Poll its borrowed notification fd and
+call `dispatch()` on the thread that created the reloadable document. Watch
+events are hints; the config library applies a quiet-period debounce (150 ms by
+default, configurable from 1 to 60,000 ms) before trying to load the current
+file contents.
+
+The current watcher tracks the root config file. A change to an `include()`d
+file by itself does not trigger a reload; update the root config file as well.
+Tracking the complete include dependency set is a later extension.
+
+An optional caller validator runs for both the initial document and each
+candidate reload. A candidate replaces the active document only after Lua
+loading and validation succeed. Parse, I/O, or validation failures are returned
+from dispatch and leave the last valid document and generation unchanged. A
+successful replacement increments the generation. Overflow notifications
+trigger a full reload attempt. If the watched parent directory disappears, the
+reloadable document reports an I/O error; destroy it and create a new watcher
+after the directory is available again.
+
+The load options, including include-root strings, are copied when the watcher
+is created. The validator and its user data remain caller-owned and must outlive
+the reloadable document. The current document and its value views are borrowed
+and remain valid until the next successful reload or destruction. Keep schema
+ownership and application-specific diagnostics with the consumer.
+
+In a poll-based application loop, combine the watch fd with the application's
+other descriptors and use `next_timeout_ms()` as the debounce deadline:
+
+```cpp
+pollfd config_fd{config.notification_fd(), POLLIN, 0};
+poll(&config_fd, 1, config.next_timeout_ms());
+
+bool reloaded = false;
+std::string error;
+const auto result = config.dispatch(0, nullptr, &reloaded, &error);
+if (result == PLAINROOT_CONFIG_RESULT_OK && reloaded) {
+  // Read the new borrowed value tree and update application state.
+}
+```
+
+When the app has other descriptors, pass all of them to its poll call and use
+the earliest of their own deadlines and the config debounce timeout. Report a
+reload error while continuing to use the active document.
 
 Lua configs run with the base, table, string, math, and UTF-8 libraries. File,
 process, module-loading, debug, coroutine, and dynamic-library APIs are not
@@ -27,7 +75,8 @@ appearance preferences, while `plainroot-ui` owns the semantic theme model.
 
 ## Build
 
-Requires a C++23 compiler, Meson, pkg-config, and Lua 5.4 development files.
+Requires a C++23 compiler, Meson, pkg-config, Lua 5.4 development files, and
+`plainroot-core` 0.5.0 or newer.
 
 ```sh
 meson setup builddir
@@ -35,7 +84,9 @@ meson compile -C builddir
 meson install -C builddir
 ```
 
-Consumers use `dependency('plainroot-config', version: '>= 0.1.0')` in Meson.
+Consumers use `dependency('plainroot-config', version: '>= 0.2.0')` in Meson.
+The reload API requires `plainroot-core >= 0.5.0`; Meson metadata declares that
+dependency.
 
 ## License
 

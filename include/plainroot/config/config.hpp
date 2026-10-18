@@ -3,6 +3,7 @@
 
 #include <plainroot/config/config.h>
 
+#include <functional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -57,7 +58,26 @@ class Diagnostics final {
 
  private:
   friend class Document;
+  friend class DocumentView;
   plainroot_config_diagnostics *handle_ = nullptr;
+};
+
+class DocumentView final {
+ public:
+  DocumentView() noexcept = default;
+  explicit DocumentView(const plainroot_config_document *document) noexcept
+      : handle_(document) {}
+
+  bool valid() const noexcept { return handle_ != nullptr; }
+  std::string_view source_path() const noexcept;
+  ValueView root() const noexcept {
+    return ValueView(::plainroot_config_document_root(handle_));
+  }
+  bool validate(const plainroot_config_schema_node_v1 &schema,
+                Diagnostics *diagnostics) const noexcept;
+
+ private:
+  const plainroot_config_document *handle_ = nullptr;
 };
 
 class Document final {
@@ -90,6 +110,45 @@ class Document final {
   explicit Document(plainroot_config_document *handle) noexcept
       : handle_(handle) {}
   plainroot_config_document *handle_ = nullptr;
+};
+
+using ReloadValidator =
+    std::function<bool(const DocumentView &, std::string *error)>;
+
+/* Owns the current valid document and watches its file for replacement.
+ * Dispatch, use, and destruction belong to the creating thread. References
+ * returned by current() are invalidated only by a successful reload. */
+class ReloadableDocument final {
+ public:
+  ReloadableDocument() noexcept = default;
+  ~ReloadableDocument();
+  ReloadableDocument(const ReloadableDocument &) = delete;
+  ReloadableDocument &operator=(const ReloadableDocument &) = delete;
+  ReloadableDocument(ReloadableDocument &&) = delete;
+  ReloadableDocument &operator=(ReloadableDocument &&) = delete;
+
+  static bool create(std::string_view path, ReloadableDocument &output,
+                     uint32_t debounce_milliseconds = 0,
+                     ReloadValidator validator = {},
+                     std::string *error = nullptr,
+                     const plainroot_config_load_options_v1 *options = nullptr);
+
+  int notification_fd() const noexcept;
+  int32_t next_timeout_ms() const noexcept;
+  plainroot_config_result_v1 dispatch(
+      size_t maximum_events = 0, size_t *events_dispatched = nullptr,
+      bool *reloaded = nullptr, std::string *error = nullptr);
+  DocumentView current() const noexcept;
+  uint64_t generation() const noexcept;
+  bool valid() const noexcept { return handle_ != nullptr; }
+
+ private:
+  static plainroot_config_result_v1 validator_trampoline(
+      const plainroot_config_document *document, void *user_data,
+      char *error_buffer, size_t error_buffer_size) noexcept;
+
+  plainroot_config_reloadable_document *handle_ = nullptr;
+  ReloadValidator validator_;
 };
 
 /* Resolve a file-valued configuration member relative to the root config file.
