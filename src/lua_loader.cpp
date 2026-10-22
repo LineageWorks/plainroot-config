@@ -6,10 +6,11 @@ extern "C" {
 #include <lualib.h>
 }
 
+#include <plainroot/core/filesystem.hpp>
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#include <fstream>
 #include <limits>
 #include <set>
 #include <sstream>
@@ -21,6 +22,12 @@ constexpr size_t kDefaultSource = 1024U * 1024U;
 constexpr uint64_t kDefaultInstructions = 2U * 1000U * 1000U;
 constexpr uint32_t kDefaultDepth = 24;
 constexpr size_t kMaxNodes = 100000;
+
+using plainroot::core::filesystem::Buffer;
+using plainroot::core::filesystem::Metadata;
+using plainroot::core::filesystem::ReadOptions;
+using plainroot::core::filesystem::read_bytes;
+using plainroot::core::filesystem::stat;
 
 struct Runtime {
   size_t memory_limit = kDefaultMemory;
@@ -98,6 +105,57 @@ bool resolve_allowed(Runtime *runtime, const char *requested,
   return false;
 }
 
+enum class SourceReadFailure {
+  None,
+  Io,
+  OutOfMemory,
+  SourceLimit,
+  AggregateLimit,
+};
+
+SourceReadFailure read_source_file(const std::filesystem::path &path,
+                                   Runtime *runtime, Buffer *output) {
+  const std::string native_path = path.native();
+  Metadata metadata;
+  const auto metadata_result = stat(native_path, metadata, true);
+  if (metadata_result == PLAINROOT_CORE_FS_OUT_OF_MEMORY)
+    return SourceReadFailure::OutOfMemory;
+  if (metadata_result != PLAINROOT_CORE_FS_OK)
+    return SourceReadFailure::Io;
+
+  const size_t aggregate_remaining = runtime->memory_limit -
+      std::min(runtime->aggregate_source_bytes, runtime->memory_limit);
+  if (metadata.size_bytes > runtime->source_limit)
+    return SourceReadFailure::SourceLimit;
+  if (metadata.size_bytes > aggregate_remaining)
+    return SourceReadFailure::AggregateLimit;
+
+  // The metadata check preserves the aggregate limit's pre-allocation guard.
+  // The read cap also bounds a file that grows between stat and read.
+  const size_t maximum_bytes =
+      std::min(runtime->source_limit, aggregate_remaining);
+  const auto read_result = read_bytes(
+      native_path, *output,
+      ReadOptions{static_cast<uint64_t>(std::max<size_t>(maximum_bytes, 1))});
+  if (read_result == PLAINROOT_CORE_FS_TOO_LARGE) {
+    return runtime->source_limit <= aggregate_remaining
+               ? SourceReadFailure::SourceLimit
+               : SourceReadFailure::AggregateLimit;
+  }
+  if (read_result == PLAINROOT_CORE_FS_OUT_OF_MEMORY)
+    return SourceReadFailure::OutOfMemory;
+  if (read_result != PLAINROOT_CORE_FS_OK)
+    return SourceReadFailure::Io;
+
+  const size_t actual_size = output->bytes().size();
+  if (actual_size > runtime->source_limit)
+    return SourceReadFailure::SourceLimit;
+  if (actual_size > aggregate_remaining)
+    return SourceReadFailure::AggregateLimit;
+  runtime->aggregate_source_bytes += actual_size;
+  return SourceReadFailure::None;
+}
+
 bool include_file(lua_State *lua, Runtime *runtime, const char *requested) {
   std::filesystem::path path;
   if (!resolve_allowed(runtime, requested, &path)) return false;
@@ -109,27 +167,31 @@ bool include_file(lua_State *lua, Runtime *runtime, const char *requested) {
     runtime->error = "configuration include cycle: " + path.string();
     return false;
   }
-  std::ifstream input(path, std::ios::binary | std::ios::ate);
-  if (!input) { runtime->error = "cannot read configuration include: " + path.string(); return false; }
-  const auto length = input.tellg();
-  if (length < 0 || static_cast<uint64_t>(length) > runtime->source_limit) {
+  Buffer source_buffer;
+  const auto read_failure = read_source_file(path, runtime, &source_buffer);
+  if (read_failure == SourceReadFailure::SourceLimit) {
     runtime->error = "configuration source size limit exceeded: " + path.string();
     return false;
   }
-  if (static_cast<size_t>(length) > runtime->memory_limit -
-      std::min(runtime->aggregate_source_bytes, runtime->memory_limit)) {
+  if (read_failure == SourceReadFailure::AggregateLimit) {
     runtime->error = "aggregate configuration source limit exceeded";
     return false;
   }
-  runtime->aggregate_source_bytes += static_cast<size_t>(length);
-  std::string source(static_cast<size_t>(length), '\0');
-  input.seekg(0);
-  if (!source.empty() && !input.read(source.data(), static_cast<std::streamsize>(source.size()))) {
+  if (read_failure == SourceReadFailure::OutOfMemory) {
+    runtime->error = "out of memory loading configuration";
+    return false;
+  }
+  if (read_failure != SourceReadFailure::None) {
     runtime->error = "cannot read configuration include: " + path.string();
     return false;
   }
+  const auto source = source_buffer.bytes();
   runtime->active.push_back(path);
-  const int load_result = luaL_loadbufferx(lua, source.data(), source.size(), path.c_str(), "t");
+  const char *source_data = source.empty()
+                                ? ""
+                                : reinterpret_cast<const char *>(source.data());
+  const int load_result = luaL_loadbufferx(lua, source_data, source.size(),
+                                           path.c_str(), "t");
   if (load_result == LUA_OK) {
     lua_rawgeti(lua, LUA_REGISTRYINDEX, runtime->environment_ref);
     if (!lua_setupvalue(lua, -2, 1)) lua_pop(lua, 1);
@@ -312,30 +374,36 @@ extern "C" plainroot_config_result_v1 plainroot_config_document_load_lua_v1(
       runtime.roots.push_back(std::move(root));
     }
   }
-  std::ifstream file(source_path, std::ios::binary | std::ios::ate);
-  if (!file) { set_error(error_buffer, error_buffer_size, "unable to open configuration file"); return PLAINROOT_CONFIG_RESULT_IO_ERROR; }
-  const auto size = file.tellg();
-  if (size < 0 || static_cast<uint64_t>(size) > runtime.source_limit) {
+  Buffer source_buffer;
+  const auto read_failure = read_source_file(source_path, &runtime,
+                                             &source_buffer);
+  if (read_failure == SourceReadFailure::SourceLimit) {
     set_error(error_buffer, error_buffer_size, "configuration source size limit exceeded");
     return PLAINROOT_CONFIG_RESULT_LIMIT_EXCEEDED;
   }
-  if (static_cast<size_t>(size) > runtime.memory_limit) {
+  if (read_failure == SourceReadFailure::AggregateLimit) {
     set_error(error_buffer, error_buffer_size, "aggregate configuration source limit exceeded");
     return PLAINROOT_CONFIG_RESULT_LIMIT_EXCEEDED;
   }
-  runtime.aggregate_source_bytes = static_cast<size_t>(size);
-  std::string source(static_cast<size_t>(size), '\0');
-  file.seekg(0);
-  if (!source.empty() && !file.read(source.data(), static_cast<std::streamsize>(source.size()))) {
-    set_error(error_buffer, error_buffer_size, "unable to read configuration file");
+  if (read_failure == SourceReadFailure::OutOfMemory) {
+    set_error(error_buffer, error_buffer_size, "out of memory loading configuration");
+    return PLAINROOT_CONFIG_RESULT_OUT_OF_MEMORY;
+  }
+  if (read_failure != SourceReadFailure::None) {
+    set_error(error_buffer, error_buffer_size, "unable to open configuration file");
     return PLAINROOT_CONFIG_RESULT_IO_ERROR;
   }
+  const auto source = source_buffer.bytes();
   runtime.active.push_back(source_path);
   lua_State *lua = lua_newstate(limited_alloc, &runtime);
   if (lua == nullptr) { set_error(error_buffer, error_buffer_size, "unable to allocate Lua state"); return PLAINROOT_CONFIG_RESULT_LIMIT_EXCEEDED; }
   *static_cast<Runtime **>(lua_getextraspace(lua)) = &runtime;
   open_safe_environment(lua, &runtime);
-  int status = luaL_loadbufferx(lua, source.data(), source.size(), source_path.c_str(), "t");
+  const char *source_data = source.empty()
+                                ? ""
+                                : reinterpret_cast<const char *>(source.data());
+  int status = luaL_loadbufferx(lua, source_data, source.size(),
+                                source_path.c_str(), "t");
   if (status == LUA_OK) {
     lua_rawgeti(lua, LUA_REGISTRYINDEX, runtime.environment_ref);
     if (!lua_setupvalue(lua, -2, 1)) lua_pop(lua, 1);
