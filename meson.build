@@ -13,7 +13,7 @@ inc = include_directories('include', 'src')
 lib = shared_library(
   'plainroot-config',
   ['src/lua_loader.cpp', 'src/value_api.cpp', 'src/cpp_wrapper.cpp', 'src/schema.cpp',
-   'src/reload.cpp', 'src/reload_wrapper.cpp'],
+   'src/reload.cpp', 'src/reload_watch_set.cpp', 'src/reload_wrapper.cpp'],
   include_directories: inc,
   dependencies: [lua_dep, core_dep],
   cpp_args: ['-DPLAINROOT_CONFIG_BUILD'],

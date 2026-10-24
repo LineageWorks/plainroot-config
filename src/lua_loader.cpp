@@ -40,7 +40,17 @@ struct Runtime {
   int environment_ref = LUA_NOREF;
   std::vector<std::filesystem::path> roots;
   std::vector<std::filesystem::path> active;
+  std::vector<std::filesystem::path> source_dependencies;
   std::string error;
+};
+
+struct DependencyCapture {
+  Runtime *runtime;
+  std::vector<std::filesystem::path> *output;
+
+  ~DependencyCapture() {
+    if (output != nullptr) *output = std::move(runtime->source_dependencies);
+  }
 };
 
 void *limited_alloc(void *userdata, void *pointer, size_t old_size, size_t new_size) {
@@ -81,7 +91,8 @@ bool within(const std::filesystem::path &path, const std::filesystem::path &root
 }
 
 bool resolve_allowed(Runtime *runtime, const char *requested,
-                     std::filesystem::path *resolved) {
+                     std::filesystem::path *resolved,
+                     std::filesystem::path *lexical_path) {
   if (requested == nullptr || requested[0] == '\0') {
     runtime->error = "include path must be a non-empty string";
     return false;
@@ -90,7 +101,13 @@ bool resolve_allowed(Runtime *runtime, const char *requested,
   if (candidate.is_relative() && !runtime->active.empty())
     candidate = runtime->active.back().parent_path() / candidate;
   std::error_code ec;
-  auto canonical = std::filesystem::weakly_canonical(candidate, ec);
+  auto absolute = std::filesystem::absolute(candidate, ec);
+  if (ec) {
+    runtime->error = "unable to resolve include path: " + candidate.string();
+    return false;
+  }
+  absolute = absolute.lexically_normal();
+  auto canonical = std::filesystem::weakly_canonical(absolute, ec);
   if (ec) {
     runtime->error = "unable to resolve include path: " + candidate.string();
     return false;
@@ -98,6 +115,7 @@ bool resolve_allowed(Runtime *runtime, const char *requested,
   for (const auto &root : runtime->roots) {
     if (within(canonical, root)) {
       *resolved = std::move(canonical);
+      if (lexical_path != nullptr) *lexical_path = std::move(absolute);
       return true;
     }
   }
@@ -158,7 +176,12 @@ SourceReadFailure read_source_file(const std::filesystem::path &path,
 
 bool include_file(lua_State *lua, Runtime *runtime, const char *requested) {
   std::filesystem::path path;
-  if (!resolve_allowed(runtime, requested, &path)) return false;
+  std::filesystem::path lexical_path;
+  if (!resolve_allowed(runtime, requested, &path, &lexical_path)) return false;
+  if (std::any_of(runtime->roots.begin(), runtime->roots.end(),
+                  [&](const auto &root) { return within(lexical_path, root); }))
+    runtime->source_dependencies.push_back(lexical_path);
+  runtime->source_dependencies.push_back(path);
   if (runtime->active.size() >= runtime->depth_limit) {
     runtime->error = "configuration include depth limit exceeded";
     return false;
@@ -346,13 +369,17 @@ void set_error(char *buffer, size_t size, const std::string &message) {
 
 }  // namespace
 
-extern "C" plainroot_config_result_v1 plainroot_config_document_load_lua_v1(
+plainroot_config_result_v1 plainroot::config::detail::load_lua_document(
     const char *path, const plainroot_config_load_options_v1 *options,
-    plainroot_config_document **document, char *error_buffer, size_t error_buffer_size) {
+    plainroot_config_document **document,
+    std::vector<std::filesystem::path> *source_dependencies,
+    char *error_buffer, size_t error_buffer_size) {
+  if (source_dependencies != nullptr) source_dependencies->clear();
   if (document != nullptr) *document = nullptr;
   if (path == nullptr || document == nullptr) return PLAINROOT_CONFIG_RESULT_INVALID_ARGUMENT;
   try {
   Runtime runtime;
+  DependencyCapture capture{&runtime, source_dependencies};
   if (options != nullptr) {
     if (options->struct_size < sizeof(plainroot_config_load_options_v1))
       return PLAINROOT_CONFIG_RESULT_INVALID_ARGUMENT;
@@ -365,6 +392,7 @@ extern "C" plainroot_config_result_v1 plainroot_config_document_load_lua_v1(
   const auto source_path = std::filesystem::weakly_canonical(path, ec);
   if (ec) { set_error(error_buffer, error_buffer_size, "unable to resolve configuration path"); return PLAINROOT_CONFIG_RESULT_IO_ERROR; }
   runtime.roots.push_back(source_path.parent_path());
+  runtime.source_dependencies.push_back(source_path);
   if (options != nullptr) {
     for (size_t i = 0; i < options->include_root_count; ++i) {
       if (options->include_roots == nullptr || options->include_roots[i] == nullptr)
@@ -424,6 +452,7 @@ extern "C" plainroot_config_result_v1 plainroot_config_document_load_lua_v1(
   }
   auto result = std::make_unique<plainroot_config_document>();
   result->source_path = source_path;
+  result->source_dependencies = std::move(runtime.source_dependencies);
   size_t nodes = 0;
   std::string conversion_error;
   if (!convert_value(lua, -1, &result->root, &nodes, 0, &conversion_error)) {
@@ -445,4 +474,12 @@ extern "C" plainroot_config_result_v1 plainroot_config_document_load_lua_v1(
     set_error(error_buffer, error_buffer_size, "unexpected configuration loader failure");
     return PLAINROOT_CONFIG_RESULT_INTERNAL_ERROR;
   }
+}
+
+extern "C" plainroot_config_result_v1 plainroot_config_document_load_lua_v1(
+    const char *path, const plainroot_config_load_options_v1 *options,
+    plainroot_config_document **document, char *error_buffer,
+    size_t error_buffer_size) {
+  return plainroot::config::detail::load_lua_document(
+      path, options, document, nullptr, error_buffer, error_buffer_size);
 }

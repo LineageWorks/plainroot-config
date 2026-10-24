@@ -8,25 +8,29 @@ settings.
 
 ## File watching and reload
 
-`ReloadableDocument` (and the matching C API) watches one configuration file
-through `plainroot-core`'s file watcher. Poll its borrowed notification fd and
-call `dispatch()` on the thread that created the reloadable document. Watch
-events are hints; the config library applies a quiet-period debounce (150 ms by
+`ReloadableDocument` (and the matching C API) watches the root configuration
+file and every file loaded by `include()` through `plainroot-core`'s directory
+watcher. One borrowed pollable fd aggregates the source directories. Call
+`dispatch()` on the thread that created the reloadable document. Watch events
+are hints; the config library applies a quiet-period debounce (150 ms by
 default, configurable from 1 to 60,000 ms) before trying to load the current
-file contents.
+sources.
 
-The current watcher tracks the root config file. A change to an `include()`d
-file by itself does not trigger a reload; update the root config file as well.
-Tracking the complete include dependency set is a later extension.
+After a successful load, the watcher set follows the full include dependency
+graph. Replacing the root file or an included file triggers reload. If a
+candidate adds an allowed include that is not present yet, the last-known-good
+document remains active and the watcher tracks the attempted path so creating
+the missing file can trigger another load. Missing parent directories are
+tracked through their nearest existing ancestor as they are created.
 
 An optional caller validator runs for both the initial document and each
 candidate reload. A candidate replaces the active document only after Lua
 loading and validation succeed. Parse, I/O, or validation failures are returned
 from dispatch and leave the last valid document and generation unchanged. A
 successful replacement increments the generation. Overflow notifications
-trigger a full reload attempt. If the watched parent directory disappears, the
-reloadable document reports an I/O error; destroy it and create a new watcher
-after the directory is available again.
+trigger a full reload attempt. If a watched source directory disappears, the
+document attempts a reload after the debounce and moves its watch to the
+nearest existing ancestor while the source is unavailable.
 
 The load options, including include-root strings, are copied when the watcher
 is created. The validator and its user data remain caller-owned and must outlive

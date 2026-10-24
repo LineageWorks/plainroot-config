@@ -112,7 +112,8 @@ plainroot_config_document_load_lua_v1(
     plainroot_config_document **document, char *error_buffer,
     size_t error_buffer_size);
 
-/* A reloadable document owns a file watcher and a last-known-good document.
+/* A reloadable document owns watchers for the root Lua file and every loaded
+ * include() source, plus a last-known-good document.
  * A zero debounce interval selects 150 ms; values above 60,000 ms are invalid.
  * Load options are copied at creation. The validator and user_data must remain
  * valid until destroy. */
