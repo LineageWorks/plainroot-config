@@ -31,6 +31,7 @@ reload_test = executable(
   link_with: lib,
   include_directories: include_directories('include'),
   install: false,
+  build_by_default: get_option('build_tests'),
 )
 test('transactional configuration reload', reload_test)
 
@@ -40,6 +41,7 @@ reload_c_api_test = executable(
   link_with: lib,
   include_directories: include_directories('include'),
   install: false,
+  build_by_default: get_option('build_tests'),
 )
 test('C reload API', reload_c_api_test)
 
