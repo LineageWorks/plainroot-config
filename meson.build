@@ -6,7 +6,7 @@ project(
   default_options: ['warning_level=3', 'c_std=c11', 'cpp_std=c++23'],
 )
 
-lua_dep = dependency('lua', version: ['>= 5.4', '< 5.5'], required: true)
+lua_dep = dependency('lua54', 'lua', version: ['>= 5.4', '< 5.5'], method: 'pkg-config')
 core_dep = dependency('plainroot-core', version: '>= 0.5.0', required: true)
 
 inc = include_directories('include', 'src')
@@ -51,5 +51,5 @@ pkg.generate(
   name: 'plainroot-config',
   description: 'Typed Lua configuration loading and schema validation for PlainrootDE',
   subdirs: '.',
-  requires: ['lua >= 5.4', 'lua < 5.5', 'plainroot-core >= 0.5.0'],
+  requires: [lua_dep, core_dep],
 )
