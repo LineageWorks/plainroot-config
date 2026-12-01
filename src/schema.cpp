@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <compare>
 #include <span>
 #include <string>
 
@@ -15,6 +16,20 @@ std::string child_path(const std::string &base, const std::string &name) {
 void issue(plainroot_config_diagnostics *diagnostics, const std::string &path,
            const std::string &message) {
   diagnostics->entries.emplace_back(path.empty() ? "$" : path, message);
+}
+
+std::partial_ordering compare_numeric_bound(const plainroot_config_value& value,
+                                            double bound) {
+  if (value.type == PLAINROOT_CONFIG_VALUE_NUMBER)
+    return value.number <=> bound;
+  if (std::isnan(bound)) return std::partial_ordering::unordered;
+  // Only convert a bound inside the signed 64-bit range. Keeping the value
+  // integral preserves adjacent integers even beyond double's precision.
+  if (bound < -0x1p63) return std::partial_ordering::greater;
+  if (bound >= 0x1p63) return std::partial_ordering::less;
+  const auto integer_order = value.integer <=> static_cast<int64_t>(bound);
+  if (integer_order != 0) return integer_order;
+  return std::trunc(bound) <=> bound;
 }
 
 void validate_node(const plainroot_config_value *value,
@@ -32,14 +47,15 @@ void validate_node(const plainroot_config_value *value,
     matches = true;
   if (!matches) { issue(diagnostics, path, "has the wrong value type"); return; }
 
-  double number = 0.0;
-  bool numeric = false;
-  if (actual == PLAINROOT_CONFIG_VALUE_INTEGER) { number = static_cast<double>(value->integer); numeric = true; }
-  else if (actual == PLAINROOT_CONFIG_VALUE_NUMBER) { number = value->number; numeric = true; }
-  if (numeric && (schema.flags & PLAINROOT_CONFIG_SCHEMA_HAS_MINIMUM) && number < schema.minimum)
-    issue(diagnostics, path, "is below the minimum");
-  if (numeric && (schema.flags & PLAINROOT_CONFIG_SCHEMA_HAS_MAXIMUM) && number > schema.maximum)
-    issue(diagnostics, path, "is above the maximum");
+  if (actual == PLAINROOT_CONFIG_VALUE_INTEGER ||
+      actual == PLAINROOT_CONFIG_VALUE_NUMBER) {
+    if ((schema.flags & PLAINROOT_CONFIG_SCHEMA_HAS_MINIMUM) &&
+        compare_numeric_bound(*value, schema.minimum) < 0)
+      issue(diagnostics, path, "is below the minimum");
+    if ((schema.flags & PLAINROOT_CONFIG_SCHEMA_HAS_MAXIMUM) &&
+        compare_numeric_bound(*value, schema.maximum) > 0)
+      issue(diagnostics, path, "is above the maximum");
+  }
 
   size_t count = 0;
   if (actual == PLAINROOT_CONFIG_VALUE_STRING) count = value->string.size();
@@ -55,7 +71,7 @@ void validate_node(const plainroot_config_value *value,
       validate_node(value->array[i].get(), *schema.element,
           path + "[" + std::to_string(i + 1) + "]", diagnostics, depth + 1);
   }
-  if (actual == PLAINROOT_CONFIG_VALUE_OBJECT) {
+  if (schema.type == PLAINROOT_CONFIG_VALUE_OBJECT) {
     for (const auto &member_schema :
          std::span(schema.members, schema.member_count)) {
       if (member_schema.name == nullptr) continue;
