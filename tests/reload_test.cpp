@@ -102,6 +102,17 @@ int main() {
   } cleanup{root};
 
   const auto config_path = root / "settings.lua";
+  // A generated layout may run past a hook interval and nest several containers.
+  const auto layout_path = root / "layout.lua";
+  if (!write_config(layout_path, R"(
+    local labels = {}
+    for i = 1, 220 do labels[i] = {type="label", text="Item " .. i} end
+    local root = {type="column", children=labels}
+    for i = 1, 12 do root = {type="padding", children={root}} end
+    return {root=root}
+  )")) return 2;
+  plainroot::config::Document layout;
+  if (!plainroot::config::Document::load_lua(layout_path.string(), &layout)) return 2;
   if (!write_config(config_path, "return { value = 1 }\n")) return 2;
 
   plainroot::config::ReloadableDocument document;

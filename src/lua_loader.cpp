@@ -74,7 +74,7 @@ void *limited_alloc(void *userdata, void *pointer, size_t old_size, size_t new_s
 }
 
 void instruction_hook(lua_State *lua, lua_Debug *) {
-  auto *runtime = static_cast<Runtime *>(lua_getextraspace(lua));
+  auto *runtime = *static_cast<Runtime **>(lua_getextraspace(lua));
   runtime->instruction_count += 1000;
   if (runtime->instruction_count > runtime->instruction_limit) {
     runtime->error = "Lua instruction limit exceeded";
@@ -238,7 +238,7 @@ bool include_file(lua_State *lua, Runtime *runtime, const char *requested) {
 }
 
 int lua_include(lua_State *lua) {
-  auto *runtime = static_cast<Runtime *>(lua_getextraspace(lua));
+  auto *runtime = *static_cast<Runtime **>(lua_getextraspace(lua));
   const char *requested = luaL_checkstring(lua, 1);
   if (include_file(lua, runtime, requested)) return 1;
   return luaL_error(lua, "%s", runtime->error.c_str());
@@ -303,6 +303,10 @@ bool convert_value(lua_State *lua, int index, std::unique_ptr<plainroot_config_v
       break;
     }
     case LUA_TTABLE: {
+      if (!lua_checkstack(lua, 2)) {
+        *error = "insufficient Lua stack space for configuration table";
+        return false;
+      }
       bool has_integer = false, has_string = false;
       size_t count = 0, max_index = 0;
       lua_pushnil(lua);

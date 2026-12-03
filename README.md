@@ -88,7 +88,7 @@ meson compile -C builddir
 meson install -C builddir
 ```
 
-Consumers use `dependency('plainroot-config', version: '>= 0.2.0')` in Meson.
+Consumers use `dependency('plainroot-config', version: '>= 0.2.1')` in Meson.
 The reload API requires `plainroot-core >= 0.5.0`; Meson metadata declares that
 dependency.
 
