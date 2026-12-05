@@ -6,7 +6,11 @@ project(
   default_options: ['warning_level=3', 'c_std=c11', 'cpp_std=c++23'],
 )
 
-lua_dep = dependency('lua54', 'lua', version: ['>= 5.4', '< 5.5'], method: 'pkg-config')
+lua_dep = dependency(
+  'lua5.5', 'lua55', 'lua-5.5', 'lua', 'lua5.4', 'lua54', 'lua-5.4',
+  version: ['>= 5.4', '< 5.6'],
+  method: 'pkg-config',
+)
 core_dep = dependency('plainroot-core', version: '>= 0.5.0', required: true)
 
 inc = include_directories('include', 'src')

@@ -1,6 +1,6 @@
 # plainroot-config
 
-`plainroot-config` loads Lua 5.4 application configuration into an owned,
+`plainroot-config` loads Lua 5.4 or 5.5 application configuration into an owned,
 typed value tree and validates it against caller-owned schemas. Its versioned C
 ABI and small C++ RAII wrapper provide one-shot loading and transactional
 reload. The library does not own an application's schema or persistent
@@ -79,7 +79,7 @@ appearance preferences, while `plainroot-ui` owns the semantic theme model.
 
 ## Build
 
-Requires a C++23 compiler, Meson, pkg-config, Lua 5.4 development files, and
+Requires a C++23 compiler, Meson, pkg-config, Lua 5.4 or 5.5 development files, and
 `plainroot-core` 0.5.0 or newer.
 
 ```sh

@@ -101,7 +101,7 @@ typedef struct plainroot_config_schema_node_v1 {
 
 PLAINROOT_CONFIG_API uint32_t plainroot_config_abi_version(void);
 
-/* Executes UTF-8 Lua 5.4 source in a constrained environment. The returned
+/* Executes UTF-8 Lua source in a constrained environment. The returned
  * value must be a table. Standard I/O, OS, debug, package, and coroutine
  * libraries are not exposed. `include(path)` loads another Lua source file
  * beneath the source directory or one of the explicitly allowed roots.

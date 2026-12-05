@@ -427,7 +427,11 @@ plainroot_config_result_v1 plainroot::config::detail::load_lua_document(
   }
   const auto source = source_buffer.bytes();
   runtime.active.push_back(source_path);
+#if LUA_VERSION_NUM >= 505
+  lua_State *lua = lua_newstate(limited_alloc, &runtime, luaL_makeseed(nullptr));
+#else
   lua_State *lua = lua_newstate(limited_alloc, &runtime);
+#endif
   if (lua == nullptr) { set_error(error_buffer, error_buffer_size, "unable to allocate Lua state"); return PLAINROOT_CONFIG_RESULT_LIMIT_EXCEEDED; }
   *static_cast<Runtime **>(lua_getextraspace(lua)) = &runtime;
   open_safe_environment(lua, &runtime);
