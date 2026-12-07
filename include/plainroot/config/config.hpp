@@ -98,6 +98,10 @@ class Document final {
   static bool load_lua(std::string_view path, Document *output,
                        std::string *error = nullptr,
                        const plainroot_config_load_options_v1 *options = nullptr);
+  static bool load_lua_at(const plainroot_core_fs_root *root,
+                          std::string_view path, Document *output,
+                          std::string *error = nullptr,
+                          const plainroot_config_load_options_v1 *options = nullptr);
   bool valid() const noexcept { return handle_ != nullptr; }
   std::string_view source_path() const noexcept;
   ValueView root() const noexcept {

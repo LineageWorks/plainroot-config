@@ -83,6 +83,29 @@ bool Document::load_lua(std::string_view path, Document *output,
   return true;
 }
 
+bool Document::load_lua_at(const plainroot_core_fs_root *root,
+                           std::string_view path, Document *output,
+                           std::string *error,
+                           const plainroot_config_load_options_v1 *options) {
+  if (output == nullptr) return false;
+  if (path.find('\0') != std::string_view::npos) {
+    if (error != nullptr) *error = "configuration path contains a NUL byte";
+    return false;
+  }
+  const std::string filename(path);
+  plainroot_config_document *loaded = nullptr;
+  char buffer[1024]{};
+  const auto result = ::plainroot_config_document_load_lua_at_v1(
+      root, filename.c_str(), options, &loaded, buffer, sizeof(buffer));
+  if (result != PLAINROOT_CONFIG_RESULT_OK) {
+    if (error != nullptr) *error = buffer[0] == '\0' ? "configuration load failed" : buffer;
+    return false;
+  }
+  *output = Document(loaded);
+  if (error != nullptr) error->clear();
+  return true;
+}
+
 std::string_view Document::source_path() const noexcept {
   const char *path = ::plainroot_config_document_source_path(handle_);
   return path == nullptr ? std::string_view{} : std::string_view(path);

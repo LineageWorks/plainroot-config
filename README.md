@@ -6,6 +6,17 @@ ABI and small C++ RAII wrapper provide one-shot loading and transactional
 reload. The library does not own an application's schema or persistent
 settings.
 
+## Load Lua from an open directory
+
+Use `Document::load_lua_at()` or `plainroot_config_document_load_lua_at_v1()`
+with an open `plainroot-core` directory root to load a document and its Lua
+includes. Pass a root-relative file name. Each include is resolved relative
+to the source that declared it and must remain inside the same root. Leave
+`include_root_count` at zero. Parsing and include limits still apply, and
+cycle detection uses the identity of each opened file to recognize aliases.
+The loader borrows the root during the call. Call it again to load another
+snapshot from the same root.
+
 ## File watching and reload
 
 `ReloadableDocument` (and the matching C API) watches the root configuration

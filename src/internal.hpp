@@ -40,5 +40,6 @@ PLAINROOT_CONFIG_INTERNAL plainroot_config_result_v1 load_lua_document(
     const char *path, const plainroot_config_load_options_v1 *options,
     plainroot_config_document **document,
     std::vector<std::filesystem::path> *source_dependencies,
-    char *error_buffer, size_t error_buffer_size);
+    char *error_buffer, size_t error_buffer_size,
+    const plainroot_core_fs_root *root = nullptr);
 }

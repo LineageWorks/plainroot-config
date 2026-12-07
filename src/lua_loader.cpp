@@ -12,6 +12,7 @@ extern "C" {
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <set>
 #include <sstream>
 
@@ -27,6 +28,7 @@ using plainroot::core::filesystem::Buffer;
 using plainroot::core::filesystem::Metadata;
 using plainroot::core::filesystem::ReadOptions;
 using plainroot::core::filesystem::read_bytes;
+using plainroot::core::filesystem::read_bytes_at;
 using plainroot::core::filesystem::stat;
 
 struct Runtime {
@@ -38,8 +40,10 @@ struct Runtime {
   uint64_t instruction_count = 0;
   uint32_t depth_limit = kDefaultDepth;
   int environment_ref = LUA_NOREF;
+  const plainroot_core_fs_root *directory_root = nullptr;
   std::vector<std::filesystem::path> roots;
   std::vector<std::filesystem::path> active;
+  std::vector<plainroot_core_fs_file_identity_v1> active_files;
   std::vector<std::filesystem::path> source_dependencies;
   std::string error;
 };
@@ -90,14 +94,22 @@ bool within(const std::filesystem::path &path, const std::filesystem::path &root
   return true;
 }
 
-bool resolve_allowed(Runtime *runtime, const char *requested,
+bool resolve_allowed(Runtime *runtime, std::string_view requested,
                      std::filesystem::path *resolved,
                      std::filesystem::path *lexical_path) {
-  if (requested == nullptr || requested[0] == '\0') {
-    runtime->error = "include path must be a non-empty string";
+  if (requested.empty() || requested.find('\0') != requested.npos) {
+    runtime->error = "include path must be a non-empty string without NUL bytes";
     return false;
   }
   std::filesystem::path candidate(requested);
+  if (runtime->directory_root != nullptr) {
+    if (candidate.has_root_path()) {
+      runtime->error = "include path must be relative to the current source";
+      return false;
+    }
+    *resolved = runtime->active.back().parent_path() / candidate;
+    return true;
+  }
   if (candidate.is_relative() && !runtime->active.empty())
     candidate = runtime->active.back().parent_path() / candidate;
   std::error_code ec;
@@ -132,29 +144,31 @@ enum class SourceReadFailure {
 };
 
 SourceReadFailure read_source_file(const std::filesystem::path &path,
-                                   Runtime *runtime, Buffer *output) {
-  const std::string native_path = path.native();
-  Metadata metadata;
-  const auto metadata_result = stat(native_path, metadata, true);
-  if (metadata_result == PLAINROOT_CORE_FS_OUT_OF_MEMORY)
-    return SourceReadFailure::OutOfMemory;
-  if (metadata_result != PLAINROOT_CORE_FS_OK)
-    return SourceReadFailure::Io;
-
+                                   Runtime *runtime, Buffer *output,
+                                   plainroot_core_fs_file_identity_v1 *identity) {
+  const auto &native_path = path.native();
   const size_t aggregate_remaining = runtime->memory_limit -
       std::min(runtime->aggregate_source_bytes, runtime->memory_limit);
-  if (metadata.size_bytes > runtime->source_limit)
-    return SourceReadFailure::SourceLimit;
-  if (metadata.size_bytes > aggregate_remaining)
-    return SourceReadFailure::AggregateLimit;
+  if (runtime->directory_root == nullptr) {
+    Metadata metadata;
+    const auto metadata_result = stat(native_path, metadata, true);
+    if (metadata_result == PLAINROOT_CORE_FS_OUT_OF_MEMORY)
+      return SourceReadFailure::OutOfMemory;
+    if (metadata_result != PLAINROOT_CORE_FS_OK)
+      return SourceReadFailure::Io;
+    if (metadata.size_bytes > runtime->source_limit)
+      return SourceReadFailure::SourceLimit;
+    if (metadata.size_bytes > aggregate_remaining)
+      return SourceReadFailure::AggregateLimit;
+  }
 
-  // The metadata check preserves the aggregate limit's pre-allocation guard.
-  // The read cap also bounds a file that grows between stat and read.
+  // The confined reader checks the cap on the descriptor before allocating.
   const size_t maximum_bytes =
       std::min(runtime->source_limit, aggregate_remaining);
-  const auto read_result = read_bytes(
-      native_path, *output,
-      ReadOptions{static_cast<uint64_t>(std::max<size_t>(maximum_bytes, 1))});
+  const ReadOptions read_options{static_cast<uint64_t>(std::max<size_t>(maximum_bytes, 1))};
+  const auto read_result = runtime->directory_root == nullptr
+      ? read_bytes(native_path, *output, read_options)
+      : read_bytes_at(runtime->directory_root, native_path, *output, read_options, identity);
   if (read_result == PLAINROOT_CORE_FS_TOO_LARGE) {
     return runtime->source_limit <= aggregate_remaining
                ? SourceReadFailure::SourceLimit
@@ -174,7 +188,7 @@ SourceReadFailure read_source_file(const std::filesystem::path &path,
   return SourceReadFailure::None;
 }
 
-bool include_file(lua_State *lua, Runtime *runtime, const char *requested) {
+bool include_file(lua_State *lua, Runtime *runtime, std::string_view requested) {
   std::filesystem::path path;
   std::filesystem::path lexical_path;
   if (!resolve_allowed(runtime, requested, &path, &lexical_path)) return false;
@@ -186,12 +200,15 @@ bool include_file(lua_State *lua, Runtime *runtime, const char *requested) {
     runtime->error = "configuration include depth limit exceeded";
     return false;
   }
-  if (std::find(runtime->active.begin(), runtime->active.end(), path) != runtime->active.end()) {
+  const bool confined = runtime->directory_root != nullptr;
+  if (!confined &&
+      std::find(runtime->active.begin(), runtime->active.end(), path) != runtime->active.end()) {
     runtime->error = "configuration include cycle: " + path.string();
     return false;
   }
   Buffer source_buffer;
-  const auto read_failure = read_source_file(path, runtime, &source_buffer);
+  plainroot_core_fs_file_identity_v1 identity{};
+  const auto read_failure = read_source_file(path, runtime, &source_buffer, &identity);
   if (read_failure == SourceReadFailure::SourceLimit) {
     runtime->error = "configuration source size limit exceeded: " + path.string();
     return false;
@@ -208,8 +225,16 @@ bool include_file(lua_State *lua, Runtime *runtime, const char *requested) {
     runtime->error = "cannot read configuration include: " + path.string();
     return false;
   }
+  if (confined &&
+      std::ranges::any_of(runtime->active_files, [&](const auto &file) {
+        return file.device == identity.device && file.file_id == identity.file_id;
+      })) {
+    runtime->error = "configuration include cycle: " + path.string();
+    return false;
+  }
   const auto source = source_buffer.bytes();
   runtime->active.push_back(path);
+  if (confined) runtime->active_files.push_back(identity);
   const char *source_data = source.empty()
                                 ? ""
                                 : reinterpret_cast<const char *>(source.data());
@@ -222,6 +247,7 @@ bool include_file(lua_State *lua, Runtime *runtime, const char *requested) {
     const int call_result = lua_pcall(lua, 0, 1, 0);
     lua_sethook(lua, instruction_hook, LUA_MASKCOUNT, 1000);
     runtime->active.pop_back();
+    if (confined) runtime->active_files.pop_back();
     if (call_result != LUA_OK) {
       const char *error = lua_tostring(lua, -1);
       runtime->error = error == nullptr ? "included Lua source failed" : error;
@@ -231,6 +257,7 @@ bool include_file(lua_State *lua, Runtime *runtime, const char *requested) {
     return true;
   }
   runtime->active.pop_back();
+  if (confined) runtime->active_files.pop_back();
   const char *error = lua_tostring(lua, -1);
   runtime->error = error == nullptr ? "unable to parse included Lua source" : error;
   lua_pop(lua, 1);
@@ -239,8 +266,9 @@ bool include_file(lua_State *lua, Runtime *runtime, const char *requested) {
 
 int lua_include(lua_State *lua) {
   auto *runtime = *static_cast<Runtime **>(lua_getextraspace(lua));
-  const char *requested = luaL_checkstring(lua, 1);
-  if (include_file(lua, runtime, requested)) return 1;
+  size_t size = 0;
+  const char *requested = luaL_checklstring(lua, 1, &size);
+  if (include_file(lua, runtime, std::string_view(requested, size))) return 1;
   return luaL_error(lua, "%s", runtime->error.c_str());
 }
 
@@ -377,12 +405,14 @@ plainroot_config_result_v1 plainroot::config::detail::load_lua_document(
     const char *path, const plainroot_config_load_options_v1 *options,
     plainroot_config_document **document,
     std::vector<std::filesystem::path> *source_dependencies,
-    char *error_buffer, size_t error_buffer_size) {
+    char *error_buffer, size_t error_buffer_size,
+    const plainroot_core_fs_root *root) {
   if (source_dependencies != nullptr) source_dependencies->clear();
   if (document != nullptr) *document = nullptr;
   if (path == nullptr || document == nullptr) return PLAINROOT_CONFIG_RESULT_INVALID_ARGUMENT;
   try {
   Runtime runtime;
+  runtime.directory_root = root;
   DependencyCapture capture{&runtime, source_dependencies};
   if (options != nullptr) {
     if (options->struct_size < sizeof(plainroot_config_load_options_v1))
@@ -393,9 +423,18 @@ plainroot_config_result_v1 plainroot::config::detail::load_lua_document(
     if (options->max_include_depth) runtime.depth_limit = options->max_include_depth;
   }
   std::error_code ec;
-  const auto source_path = std::filesystem::weakly_canonical(path, ec);
-  if (ec) { set_error(error_buffer, error_buffer_size, "unable to resolve configuration path"); return PLAINROOT_CONFIG_RESULT_IO_ERROR; }
-  runtime.roots.push_back(source_path.parent_path());
+  std::filesystem::path source_path(path);
+  if (root != nullptr) {
+    if (source_path.empty() || source_path.has_root_path() ||
+        (options != nullptr && options->include_root_count != 0)) {
+      set_error(error_buffer, error_buffer_size, "a directory grant requires a relative configuration path and no additional roots");
+      return PLAINROOT_CONFIG_RESULT_INVALID_ARGUMENT;
+    }
+  } else {
+    source_path = std::filesystem::weakly_canonical(source_path, ec);
+    if (ec) { set_error(error_buffer, error_buffer_size, "unable to resolve configuration path"); return PLAINROOT_CONFIG_RESULT_IO_ERROR; }
+    runtime.roots.push_back(source_path.parent_path());
+  }
   runtime.source_dependencies.push_back(source_path);
   if (options != nullptr) {
     for (size_t i = 0; i < options->include_root_count; ++i) {
@@ -407,8 +446,9 @@ plainroot_config_result_v1 plainroot::config::detail::load_lua_document(
     }
   }
   Buffer source_buffer;
+  plainroot_core_fs_file_identity_v1 identity{};
   const auto read_failure = read_source_file(source_path, &runtime,
-                                             &source_buffer);
+                                             &source_buffer, &identity);
   if (read_failure == SourceReadFailure::SourceLimit) {
     set_error(error_buffer, error_buffer_size, "configuration source size limit exceeded");
     return PLAINROOT_CONFIG_RESULT_LIMIT_EXCEEDED;
@@ -427,11 +467,15 @@ plainroot_config_result_v1 plainroot::config::detail::load_lua_document(
   }
   const auto source = source_buffer.bytes();
   runtime.active.push_back(source_path);
+  if (root != nullptr) runtime.active_files.push_back(identity);
 #if LUA_VERSION_NUM >= 505
-  lua_State *lua = lua_newstate(limited_alloc, &runtime, luaL_makeseed(nullptr));
+  std::unique_ptr<lua_State, decltype(&lua_close)> state(
+      lua_newstate(limited_alloc, &runtime, luaL_makeseed(nullptr)), lua_close);
 #else
-  lua_State *lua = lua_newstate(limited_alloc, &runtime);
+  std::unique_ptr<lua_State, decltype(&lua_close)> state(
+      lua_newstate(limited_alloc, &runtime), lua_close);
 #endif
+  auto *lua = state.get();
   if (lua == nullptr) { set_error(error_buffer, error_buffer_size, "unable to allocate Lua state"); return PLAINROOT_CONFIG_RESULT_LIMIT_EXCEEDED; }
   *static_cast<Runtime **>(lua_getextraspace(lua)) = &runtime;
   open_safe_environment(lua, &runtime);
@@ -450,12 +494,10 @@ plainroot_config_result_v1 plainroot::config::detail::load_lua_document(
     const char *message = lua_tostring(lua, -1);
     set_error(error_buffer, error_buffer_size,
         runtime.error.empty() ? (message == nullptr ? "Lua configuration failed" : message) : runtime.error);
-    lua_close(lua);
     return status == LUA_ERRMEM ? PLAINROOT_CONFIG_RESULT_LIMIT_EXCEEDED : PLAINROOT_CONFIG_RESULT_PARSE_ERROR;
   }
   if (!lua_istable(lua, -1)) {
     set_error(error_buffer, error_buffer_size, "configuration must return a table");
-    lua_close(lua);
     return PLAINROOT_CONFIG_RESULT_INVALID_VALUE;
   }
   auto result = std::make_unique<plainroot_config_document>();
@@ -465,10 +507,8 @@ plainroot_config_result_v1 plainroot::config::detail::load_lua_document(
   std::string conversion_error;
   if (!convert_value(lua, -1, &result->root, &nodes, 0, &conversion_error)) {
     set_error(error_buffer, error_buffer_size, conversion_error);
-    lua_close(lua);
     return PLAINROOT_CONFIG_RESULT_INVALID_VALUE;
   }
-  lua_close(lua);
   *document = result.release();
   if (error_buffer != nullptr && error_buffer_size) error_buffer[0] = '\0';
   return PLAINROOT_CONFIG_RESULT_OK;
@@ -490,4 +530,18 @@ extern "C" plainroot_config_result_v1 plainroot_config_document_load_lua_v1(
     size_t error_buffer_size) {
   return plainroot::config::detail::load_lua_document(
       path, options, document, nullptr, error_buffer, error_buffer_size);
+}
+
+extern "C" plainroot_config_result_v1 plainroot_config_document_load_lua_at_v1(
+    const plainroot_core_fs_root *root, const char *relative_path,
+    const plainroot_config_load_options_v1 *options,
+    plainroot_config_document **document, char *error_buffer,
+    size_t error_buffer_size) {
+  if (root == nullptr) {
+    if (document != nullptr) *document = nullptr;
+    set_error(error_buffer, error_buffer_size, "a directory grant is required");
+    return PLAINROOT_CONFIG_RESULT_INVALID_ARGUMENT;
+  }
+  return plainroot::config::detail::load_lua_document(
+      relative_path, options, document, nullptr, error_buffer, error_buffer_size, root);
 }

@@ -26,6 +26,7 @@ extern "C" {
 typedef struct plainroot_config_document plainroot_config_document;
 typedef struct plainroot_config_value plainroot_config_value;
 typedef struct plainroot_config_diagnostics plainroot_config_diagnostics;
+struct plainroot_core_fs_root;
 typedef struct plainroot_config_reloadable_document
     plainroot_config_reloadable_document;
 
@@ -109,6 +110,19 @@ PLAINROOT_CONFIG_API uint32_t plainroot_config_abi_version(void);
 PLAINROOT_CONFIG_API plainroot_config_result_v1
 plainroot_config_document_load_lua_v1(
     const char *path, const plainroot_config_load_options_v1 *options,
+    plainroot_config_document **document, char *error_buffer,
+    size_t error_buffer_size);
+
+/* Load with a borrowed Core directory grant. The source path and include
+ * arguments must be relative. Includes are resolved relative to the
+ * including file's name within that grant. include_root_count must be zero.
+ * The grant is used for every source read and remains caller-owned. The
+ * document owns the resulting values and reports a root-relative source
+ * name. */
+PLAINROOT_CONFIG_API plainroot_config_result_v1
+plainroot_config_document_load_lua_at_v1(
+    const struct plainroot_core_fs_root *root, const char *relative_path,
+    const plainroot_config_load_options_v1 *options,
     plainroot_config_document **document, char *error_buffer,
     size_t error_buffer_size);
 

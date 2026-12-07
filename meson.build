@@ -1,5 +1,5 @@
 project(
-  'plainroot-config', ['c', 'cpp'], version: '0.2.1',
+  'plainroot-config', ['c', 'cpp'], version: '0.3.0',
   license: 'LGPL-3.0-or-later',
   license_files: ['LICENSE', 'COPYING'],
   meson_version: '>= 1.3.0',
@@ -11,7 +11,7 @@ lua_dep = dependency(
   version: ['>= 5.4', '< 5.6'],
   method: 'pkg-config',
 )
-core_dep = dependency('plainroot-core', version: '>= 0.5.0', required: true)
+core_dep = dependency('plainroot-core', version: '>= 0.12.0', required: true)
 
 inc = include_directories('include', 'src')
 lib = shared_library(
@@ -48,6 +48,17 @@ reload_c_api_test = executable(
   build_by_default: get_option('build_tests'),
 )
 test('C reload API', reload_c_api_test)
+
+confined_lua_test = executable(
+  'plainroot-config-confined-lua-test',
+  'tests/confined_lua_test.cpp',
+  link_with: lib,
+  include_directories: include_directories('include'),
+  dependencies: [core_dep],
+  install: false,
+  build_by_default: get_option('build_tests'),
+)
+test('Lua sources stay within the directory grant', confined_lua_test)
 
 pkg = import('pkgconfig')
 pkg.generate(
