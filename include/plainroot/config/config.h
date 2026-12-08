@@ -1,3 +1,13 @@
+/**
+ * @file
+ * @brief Lua configuration loading, typed values, diagnostics, and schema-aware reload.
+ *
+ * An owned document retains its typed value tree. A reloadable document
+ * publishes only successfully loaded and validated candidates. Current
+ * document and value views expire after a successful reload or destruction.
+ * Dispatch on the thread that created the reloadable document.
+ */
+
 #ifndef PLAINROOT_CONFIG_CONFIG_H
 #define PLAINROOT_CONFIG_CONFIG_H
 
@@ -58,7 +68,7 @@ typedef struct plainroot_config_load_options_v1 {
   uint32_t struct_size;
   const char *const *include_roots;
   size_t include_root_count;
-  /* Zero fields select the documented defaults. max_memory_bytes limits the
+  /** Zero fields select the documented defaults. max_memory_bytes limits the
    * Lua VM and aggregate source bytes; max_source_bytes limits each file. */
   size_t max_memory_bytes;
   uint64_t max_instructions;
@@ -66,7 +76,7 @@ typedef struct plainroot_config_load_options_v1 {
   uint32_t max_include_depth;
 } plainroot_config_load_options_v1;
 
-/* Called on the reload object's creating thread for the initial document and
+/** Called on the reload object's creating thread for the initial document and
  * each parsed replacement. The document is borrowed for the callback. Return
  * OK to accept it; any other result rejects the candidate and keeps the last
  * accepted document active. Write a diagnostic into error_buffer when useful. */
@@ -83,7 +93,7 @@ typedef enum plainroot_config_schema_flags_v1 {
   PLAINROOT_CONFIG_SCHEMA_HAS_MAX_COUNT = 1u << 5,
 } plainroot_config_schema_flags_v1;
 
-/* Object members are named schema nodes. For arrays, `element` describes
+/** Object members are named schema nodes. For arrays, `element` describes
  * each item. Numeric bounds apply to integers and numbers; count bounds apply
  * to UTF-8 byte lengths, array lengths, and object member counts. */
 typedef struct plainroot_config_schema_node_v1 {
@@ -102,7 +112,7 @@ typedef struct plainroot_config_schema_node_v1 {
 
 PLAINROOT_CONFIG_API uint32_t plainroot_config_abi_version(void);
 
-/* Executes UTF-8 Lua source in a constrained environment. The returned
+/** Executes UTF-8 Lua source in a constrained environment. The returned
  * value must be a table. Standard I/O, OS, debug, package, and coroutine
  * libraries are not exposed. `include(path)` loads another Lua source file
  * beneath the source directory or one of the explicitly allowed roots.
@@ -113,7 +123,7 @@ plainroot_config_document_load_lua_v1(
     plainroot_config_document **document, char *error_buffer,
     size_t error_buffer_size);
 
-/* Load with a borrowed Core directory grant. The source path and include
+/** Load with a borrowed Core directory grant. The source path and include
  * arguments must be relative. Includes are resolved relative to the
  * including file's name within that grant. include_root_count must be zero.
  * The grant is used for every source read and remains caller-owned. The
@@ -126,7 +136,7 @@ plainroot_config_document_load_lua_at_v1(
     plainroot_config_document **document, char *error_buffer,
     size_t error_buffer_size);
 
-/* A reloadable document owns watchers for the root Lua file and every loaded
+/** A reloadable document owns watchers for the root Lua file and every loaded
  * include() source, plus a last-known-good document.
  * A zero debounce interval selects 150 ms; values above 60,000 ms are invalid.
  * Load options are copied at creation. The validator and user_data must remain
@@ -138,16 +148,16 @@ plainroot_config_reloadable_document_create_v1(
     plainroot_config_reload_validator_v1 validator, void *user_data,
     plainroot_config_reloadable_document **output, char *error_buffer,
     size_t error_buffer_size);
-/* Borrowed pollable fd; dispatch consumes it. It must not be read or closed. */
+/** Borrowed pollable fd; dispatch consumes it. It must not be read or closed. */
 PLAINROOT_CONFIG_API int
 plainroot_config_reloadable_document_notification_fd_v1(
     const plainroot_config_reloadable_document *reloadable);
-/* Returns -1 when no reload is pending; otherwise milliseconds until the
+/** Returns -1 when no reload is pending; otherwise milliseconds until the
  * debounce expires, rounded up. Call dispatch after that timeout. */
 PLAINROOT_CONFIG_API int32_t
 plainroot_config_reloadable_document_next_timeout_ms_v1(
     const plainroot_config_reloadable_document *reloadable);
-/* Dispatches watcher hints and, when the debounce expires, loads and validates
+/** Dispatches watcher hints and, when the debounce expires, loads and validates
  * one replacement. `events_dispatched` may be null. On failure, the current
  * document and generation are kept. `reloaded` is set only after a successful
  * transactional replacement. */
@@ -156,7 +166,7 @@ plainroot_config_reloadable_document_dispatch_v1(
     plainroot_config_reloadable_document *reloadable, size_t maximum_events,
     size_t *events_dispatched, uint8_t *reloaded, char *error_buffer,
     size_t error_buffer_size);
-/* Borrowed until a successful reload or destroy. Its values and strings share
+/** Borrowed until a successful reload or destroy. Its values and strings share
  * the same lifetime. */
 PLAINROOT_CONFIG_API const plainroot_config_document *
 plainroot_config_reloadable_document_current_v1(
@@ -176,7 +186,7 @@ plainroot_config_document_root(const plainroot_config_document *document);
 
 PLAINROOT_CONFIG_API plainroot_config_value_type_v1 plainroot_config_value_type(
     const plainroot_config_value *value);
-/* Builders allow data-only decoders and applications to construct the same
+/** Builders allow data-only decoders and applications to construct the same
  * typed tree used by Lua documents. Container append/set calls take ownership
  * of `element` only on success. */
 PLAINROOT_CONFIG_API plainroot_config_value *plainroot_config_value_create_array(void);
@@ -200,7 +210,7 @@ PLAINROOT_CONFIG_API plainroot_config_result_v1 plainroot_config_value_integer(
     const plainroot_config_value *value, int64_t *result);
 PLAINROOT_CONFIG_API plainroot_config_result_v1 plainroot_config_value_number(
     const plainroot_config_value *value, double *result);
-/* Strings and object keys are borrowed until the document or value containing
+/** Strings and object keys are borrowed until the document or value containing
  * them is destroyed. Explicit lengths permit embedded NUL bytes. */
 PLAINROOT_CONFIG_API plainroot_config_result_v1 plainroot_config_value_string(
     const plainroot_config_value *value, const char **utf8, size_t *length);

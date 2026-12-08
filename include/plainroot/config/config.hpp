@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief C++ lifetime and value access helpers for configuration documents.
+ *
+ * Document and ReloadableDocument own native handles. Child values borrow the
+ * active document's tree. Treat its views as expired after owner destruction
+ * or a successful reload.
+ */
+
 #ifndef PLAINROOT_CONFIG_CONFIG_HPP
 #define PLAINROOT_CONFIG_CONFIG_HPP
 
